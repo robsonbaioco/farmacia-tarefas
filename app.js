@@ -1,21 +1,29 @@
-'use strict';
-
 /* ============================================================
  * FarmaTarefas — to-do list para trabalhadores de farmácia
  * Dados ficam no localStorage do navegador; backup via JSON.
  *
- * Todo o app está neste arquivo: estado e persistência, regras das
- * tarefas e modelos, as quatro telas (Dia, Semana, Modelos, Perfil)
+ * Este arquivo é um módulo ES (carregado com type="module" no
+ * index.html) e tem o app quase todo: estado, regras das tarefas
+ * e modelos, as quatro telas (Dia, Semana, Modelos, Perfil)
  * desenhadas como texto HTML dentro de <main id="app">, os diálogos
  * que já existem no index.html, importar/exportar e o registro do
  * service worker (sw.js). Os estilos estão em styles.css.
+ *
+ * Duas partes ficam em módulos sem tela, testados com `node --test`:
+ * js/storage.js (ler/gravar o estado, versão do formato, migrações,
+ * cópia de dados ilegíveis, lembrete de backup) e js/log.js (o
+ * registro de execução, só de inclusão, e o CSV dele).
  * ============================================================ */
 
-/** Chave única do localStorage onde fica todo o estado (perfil, tarefas, modelos, tema). */
-const STORAGE_KEY = 'farmatarefas:v1';
-/** Marca e versão gravadas no JSON de backup; a importação recusa arquivos sem essa marca. */
+import {
+  STORAGE_KEY, SCHEMA_VERSION, readState, writeState, corruptResult, listCorruptKeys, requestPersistence, backupReminder,
+} from './js/storage.js';
+import { makeEvent, diffTask, appendEvents, readLog, mergeLog, logToCSV } from './js/log.js';
+
+/** Marca e versão gravadas no JSON de backup; a importação recusa arquivos sem essa marca ou de versão maior. */
 const EXPORT_FORMAT = 'farmatarefas-backup';
-const EXPORT_VERSION = 1;
+/** Versão 2: o backup passou a levar o registro de execução (`log`). Backups da versão 1 continuam aceitos. */
+const EXPORT_VERSION = 2;
 
 /** Categorias das tarefas. O id também nomeia a cor no CSS (--c-<id>); a última ("outros") é a reserva. */
 const CATEGORIES = [
@@ -87,6 +95,11 @@ const addDays = (iso, n) => { const d = fromISO(iso); d.setDate(d.getDate() + n)
 const isValidTime = (s) => /^([01]\d|2[0-3]):[0-5]\d$/.test(s || '');
 /** Turno do perfil como "08:00–18:00", ou vazio se não preenchido. */
 const shiftLabel = (p) => (p.shiftStart && p.shiftEnd ? `${p.shiftStart}–${p.shiftEnd}` : '');
+// isRecord e validDateTime ficam aqui em cima porque load() roda logo no começo do módulo
+/** Confere se é um objeto (item de lista que não é objeto não tem como virar tarefa nem modelo). */
+const isRecord = (x) => !!x && typeof x === 'object';
+/** Data/hora ISO válida, ou null. */
+const validDateTime = (s) => (typeof s === 'string' && !Number.isNaN(Date.parse(s)) ? s : null);
 /** Confere se é uma data "AAAA-MM-DD" válida. */
 const isValidISO = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(fromISO(s).getTime());
 // Semana começa na segunda-feira
@@ -118,36 +131,75 @@ const catVar = (id) => `var(--c-${CATEGORIES.some((c) => c.id === id) ? id : 'ou
 
 /* ---------------- Estado ---------------- */
 
-// state: tudo o que é salvo. ui: só a tela atual (aba, dia escolhido e o que está sendo editado), não é salvo.
+// ui: só a tela atual (aba, dia escolhido e o que está sendo editado), não é salvo.
+// ui.readonly: preenchido quando o app não pode gravar (dados de versão mais nova, ou ilegíveis sem cópia);
+// ui.corruptKey: chave onde a cópia dos dados ilegíveis foi guardada nesta sessão (mostra o aviso).
+const ui = { view: 'day', date: todayISO(), editingTaskId: null, editingTplId: null, movingTaskId: null, readonly: null, corruptKey: null };
+// state: tudo o que é salvo.
 let state = load();
-const ui = { view: 'day', date: todayISO(), editingTaskId: null, editingTplId: null, movingTaskId: null };
 
 /** Estado inicial de quem nunca usou: perfil vazio, sem tarefas, os 16 modelos padrão e o cadastro por abrir. */
 function freshState() {
   return {
+    schemaVersion: SCHEMA_VERSION,
     profile: { name: '', role: '', store: '', shiftStart: '', shiftEnd: '' },
     tasks: [],
     templates: DEFAULT_TEMPLATES.map((t) => normalizeTemplate({ ...t, id: uid() })),
     settings: { theme: 'auto' },
     // Sem perfil criado ainda: a tela inicial é o cadastro
     onboarded: false,
+    backup: { lastAt: null, snoozedAt: null },
     createdAt: new Date().toISOString(),
   };
 }
 
-/** Lê o estado do localStorage e o saneia; sem dados (ou com dados ilegíveis), devolve o estado inicial. */
+/**
+ * Lê o estado do localStorage (já migrado por js/storage.js) e o saneia. Sem dados, devolve o estado inicial.
+ * Dados ilegíveis nunca são sobrescritos direto: a cópia bruta vai para a chave `:corrupt` e o app recomeça
+ * avisando (ui.corruptKey). Se os dados forem de uma versão mais nova do app, ou se a cópia não puder ser
+ * guardada, o app fica só de leitura (ui.readonly) e save() não grava nada.
+ */
 function load() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return sanitizeState(JSON.parse(raw));
-  } catch (e) { console.warn('Falha ao ler dados salvos', e); }
+  ui.readonly = null;
+  let result = readState(localStorage);
+  if (result.status === 'ok') {
+    try { return sanitizeState(result.data); }
+    catch (e) {
+      // JSON legível, mas com conteúdo que o saneamento não entende: tratar como ilegível
+      console.warn('Falha ao sanear os dados salvos', e);
+      result = corruptResult(localStorage, result.raw);
+    }
+  }
+  if (result.status === 'corrupt') ui.corruptKey = result.corruptKey;
+  if (result.status === 'readonly') ui.readonly = result;
   return freshState();
 }
 
-/** Grava o estado inteiro no localStorage; avisa se o navegador recusar (cheio ou bloqueado). */
+/**
+ * Grava o estado inteiro no localStorage; avisa se o navegador recusar (cheio ou bloqueado).
+ * Não grava em modo só de leitura, e entra nele se outra aba já gravou dados de uma versão mais nova.
+ */
 function save() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
-  catch (e) { toast('Não foi possível salvar (armazenamento cheio ou bloqueado).'); }
+  if (ui.readonly) return;
+  const result = writeState(localStorage, state);
+  if (result.ok) return;
+  if (result.reason === 'newer') {
+    ui.readonly = { status: 'readonly', reason: 'newer', version: result.version, raw: localStorage.getItem(STORAGE_KEY) };
+    return;
+  }
+  toast('Não foi possível salvar (armazenamento cheio ou bloqueado).');
+}
+
+/**
+ * Acrescenta eventos ao registro de execução (js/log.js), um por tarefa, com o perfil atual do aparelho.
+ * `task` pode ser uma tarefa, uma lista delas ou null (evento geral, como importar). `extra`: `changes` e `note`.
+ */
+function logEvent(type, task, extra = {}) {
+  if (ui.readonly) return;
+  const tasks = Array.isArray(task) ? task : [task];
+  if (!appendEvents(localStorage, tasks.map((t) => makeEvent(type, t, state.profile, extra)))) {
+    console.warn('Registro de execução não gravado (armazenamento cheio ou bloqueado).');
+  }
 }
 
 /**
@@ -199,14 +251,16 @@ function sanitizeState(s) {
   const base = freshState();
   const profile = { ...base.profile, ...pickStrings(s.profile, ['name', 'role', 'store', 'shiftStart', 'shiftEnd']) };
   for (const k of ['shiftStart', 'shiftEnd']) if (!isValidTime(profile[k])) profile[k] = '';
-  const tasks = Array.isArray(s.tasks) ? s.tasks.map(normalizeTask) : [];
+  const tasks = Array.isArray(s.tasks) ? s.tasks.filter(isRecord).map(normalizeTask) : [];
   return {
+    schemaVersion: SCHEMA_VERSION,
     profile,
     tasks,
-    templates: Array.isArray(s.templates) ? s.templates.map(normalizeTemplate) : base.templates,
+    templates: Array.isArray(s.templates) ? s.templates.filter(isRecord).map(normalizeTemplate) : base.templates,
     settings: { theme: ['auto', 'light', 'dark'].includes(s.settings?.theme) ? s.settings.theme : 'auto' },
     // Dados da versão antiga (sem o campo) só contam como perfil criado se houver nome
     onboarded: typeof s.onboarded === 'boolean' ? s.onboarded : !!profile.name,
+    backup: { lastAt: validDateTime(s.backup?.lastAt), snoozedAt: validDateTime(s.backup?.snoozedAt) },
     createdAt: s.createdAt || base.createdAt,
   };
 }
@@ -238,13 +292,25 @@ const overdueTasks = () => state.tasks.filter((t) => !t.done && t.date < todayIS
 
 /* ---------------- Ações ---------------- */
 
-/** Marca/desmarca uma tarefa como concluída. */
+/**
+ * Marca/desmarca uma tarefa como concluída. A tarefa guarda só a situação atual (desmarcar limpa o doneAt);
+ * o histórico, com a hora de cada marcação e desmarcação, fica no registro de execução.
+ */
 function toggleTask(id) {
   const t = state.tasks.find((x) => x.id === id);
   if (!t) return;
   t.done = !t.done;
   t.doneAt = t.done ? new Date().toISOString() : null;
+  logEvent(t.done ? 'concluir' : 'desmarcar', t);
   save(); render();
+}
+
+/** Troca o dia de uma tarefa e registra a mudança como edição (`note` explica o motivo, quando há). */
+function setTaskDate(t, date, note = '') {
+  const from = t.date;
+  if (from === date) return;
+  t.date = date;
+  logEvent('editar', t, { changes: { date: [from, date] }, note });
 }
 
 /** Muda a tarefa de dia, com "Desfazer" no aviso. */
@@ -252,9 +318,9 @@ function moveTask(id, date) {
   const t = state.tasks.find((x) => x.id === id);
   if (!t || !isValidISO(date) || t.date === date) return;
   const from = t.date;
-  t.date = date;
+  setTaskDate(t, date);
   save(); render();
-  toast(`Movida para ${relativeLabel(date).toLowerCase()} (${fmtShort(date)})`, () => { t.date = from; save(); render(); });
+  toast(`Movida para ${relativeLabel(date).toLowerCase()} (${fmtShort(date)})`, () => { setTaskDate(t, from, 'Mudança de dia desfeita'); save(); render(); });
 }
 
 /** Exclui a tarefa, com "Desfazer" no aviso (a tarefa volta ao fim da lista). */
@@ -262,8 +328,9 @@ function deleteTask(id) {
   const idx = state.tasks.findIndex((x) => x.id === id);
   if (idx < 0) return;
   const [removed] = state.tasks.splice(idx, 1);
+  logEvent('excluir', removed);
   save(); render();
-  toast('Tarefa excluída', () => { state.tasks.push(removed); save(); render(); });
+  toast('Tarefa excluída', () => { state.tasks.push(removed); logEvent('restaurar', removed, { note: 'Exclusão desfeita' }); save(); render(); });
 }
 
 /** Põe no dia os modelos marcados como rotina diária que ainda não estão lá (compara pelo título). */
@@ -276,7 +343,11 @@ function applyRoutine(date) {
   state.tasks.push(...added);
   save(); render();
   const ids = new Set(added.map((t) => t.id));
-  toast(`${added.length} tarefa(s) da rotina adicionada(s)`, () => { state.tasks = state.tasks.filter((t) => !ids.has(t.id)); save(); render(); });
+  toast(`${added.length} tarefa(s) da rotina adicionada(s)`, () => {
+    logEvent('excluir', state.tasks.filter((t) => ids.has(t.id)), { note: 'Rotina diária desfeita' });
+    state.tasks = state.tasks.filter((t) => !ids.has(t.id));
+    save(); render();
+  });
 }
 
 /** Adiciona uma tarefa a partir de um modelo no dia escolhido (pela aba Modelos). */
@@ -292,9 +363,9 @@ function addFromTemplate(tplId, date) {
 function moveOverdueToToday() {
   const list = overdueTasks();
   const prev = list.map((t) => [t, t.date]);
-  list.forEach((t) => { t.date = todayISO(); });
+  list.forEach((t) => setTaskDate(t, todayISO(), 'Pendência trazida para hoje'));
   save(); render();
-  toast(`${list.length} pendência(s) trazida(s) para hoje`, () => { prev.forEach(([t, d]) => { t.date = d; }); save(); render(); });
+  toast(`${list.length} pendência(s) trazida(s) para hoje`, () => { prev.forEach(([t, d]) => setTaskDate(t, d, 'Mudança de dia desfeita')); save(); render(); });
 }
 
 /* ---------------- Renderização ---------------- */
@@ -302,16 +373,68 @@ function moveOverdueToToday() {
 /** Área principal; cada tela redesenha o conteúdo dela inteiro. */
 const app = $('#app');
 
-/** Redesenha a tela atual: no primeiro acesso, o cadastro; depois, a aba escolhida (Dia, Semana, Modelos, Perfil). */
+/**
+ * Redesenha a tela atual: no primeiro acesso, o cadastro; depois, a aba escolhida (Dia, Semana, Modelos, Perfil).
+ * Em modo só de leitura (ui.readonly) mostra apenas a tela de aviso, sem abas nem botão +.
+ */
 function render() {
-  const onboarding = !state.onboarded;
+  const onboarding = !state.onboarded || !!ui.readonly;
   $('.tabs').hidden = onboarding;
   document.body.classList.toggle('onboarding', onboarding);
   $$('.tab').forEach((b) => { if (b.dataset.view === ui.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   $('#fab').hidden = onboarding || ui.view === 'profile';
   renderGreeting();
+  if (ui.readonly) { renderReadonly(); return; }
   if (onboarding) { renderOnboarding(); return; }
   ({ day: renderDay, week: renderWeek, templates: renderTemplates, profile: renderProfile })[ui.view]();
+}
+
+/**
+ * Tela do modo só de leitura: explica por que o app não vai gravar nada (dados de uma versão mais nova, ou
+ * dados ilegíveis cuja cópia não pôde ser guardada) e oferece baixar o texto salvo e recarregar.
+ */
+function renderReadonly() {
+  const newer = ui.readonly.reason === 'newer';
+  app.innerHTML = `
+  <div class="onboard stack">
+    <section class="card stack">
+      <h1>${newer ? 'Atualize o app' : 'Dados salvos ilegíveis'}</h1>
+      <p>${newer
+        ? `Os dados deste aparelho foram gravados por uma versão mais nova do FarmaTarefas (formato ${esc(ui.readonly.version)}; esta versão entende até o ${SCHEMA_VERSION}).`
+        : 'Os dados salvos neste aparelho não puderam ser lidos, e não foi possível guardar uma cópia deles (armazenamento cheio ou bloqueado).'}</p>
+      <p class="muted">Para não perder nada, o app não vai gravar por cima deles. ${newer ? 'Recarregue a página com internet para receber a versão nova.' : 'Baixe a cópia abaixo antes de qualquer outra coisa.'}</p>
+      <div class="btnrow">
+        <button class="btn btn-primary" data-act="reload">Recarregar</button>
+        <button class="btn" data-act="download-raw">Baixar cópia dos dados</button>
+      </div>
+    </section>
+  </div>`;
+}
+
+/**
+ * Avisos do topo das telas: dados ilegíveis guardados nesta sessão e, se `withBackup`, o lembrete de backup
+ * (regra em backupReminder, js/storage.js).
+ */
+function noticesHTML({ withBackup = false } = {}) {
+  let html = '';
+  if (ui.corruptKey) {
+    html += `
+    <div class="banner">
+      <svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+      <p>Os dados salvos neste aparelho estavam ilegíveis e o app recomeçou. Uma cópia do que havia foi guardada; se você tem um backup, importe-o.</p>
+      <button type="button" class="btn btn-sm" data-act="download-corrupt">Baixar cópia</button>
+    </div>`;
+  }
+  const reminder = withBackup && backupReminder({ ...state.backup, createdAt: state.createdAt, hasData: state.tasks.length > 0 });
+  if (reminder) {
+    html += `
+    <div class="banner banner-quiet">
+      <p>${reminder.never ? 'Você ainda não fez backup' : `Último backup há ${reminder.days} dias`}. Os dados ficam só neste aparelho.</p>
+      <button type="button" class="btn btn-sm" data-act="export" data-what="all">Fazer backup</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-act="snooze-backup">Agora não</button>
+    </div>`;
+  }
+  return html;
 }
 
 /** Saudação do topo conforme a hora, com primeiro nome, unidade e turno. */
@@ -349,6 +472,7 @@ function renderOnboarding() {
   const groups = CATEGORIES.map((c) => ({ ...c, items: state.templates.filter((t) => t.category === c.id) })).filter((g) => g.items.length);
   app.innerHTML = `
   <form class="onboard stack" id="onboardForm">
+    ${noticesHTML()}
     <div>
       <h1>Bem-vindo(a)!</h1>
       <p class="muted">Crie seu perfil para começar. Os dados ficam só neste aparelho.</p>
@@ -451,6 +575,8 @@ function renderDay() {
       }).join('')}
     </div>
 
+    ${noticesHTML({ withBackup: d === todayISO() })}
+
     ${overdue.length ? `
     <div class="banner">
       <svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
@@ -545,12 +671,15 @@ function renderTemplates() {
   </div>`;
 }
 
-/** Tela Perfil: dados e tema, resumo, backup (exportar/importar) e limpeza. */
+/** Tela Perfil: dados e tema, resumo, backup (exportar/importar, registro de execução em CSV) e limpeza. */
 function renderProfile() {
   const p = state.profile;
   const total = state.tasks.length;
   const done = state.tasks.filter((t) => t.done).length;
   const pend = overdueTasks().length;
+  const logCount = readLog(localStorage).events.length;
+  const corrupt = listCorruptKeys(localStorage).length;
+  const lastBackup = state.backup.lastAt ? new Date(state.backup.lastAt).toLocaleDateString('pt-BR') : '';
   app.innerHTML = `
   <div class="grid2">
     <form class="card stack" id="profileForm">
@@ -580,7 +709,7 @@ function renderProfile() {
 
       <div class="card stack">
         <h2>Backup e transferência</h2>
-        <p class="muted" style="margin:0">Os dados ficam só neste aparelho. Exporte um arquivo para guardar ou levar para outro celular/computador.</p>
+        <p class="muted" style="margin:0">Os dados ficam só neste aparelho. Exporte um arquivo para guardar ou levar para outro celular/computador. ${lastBackup ? `Último backup completo: ${lastBackup}.` : 'Nenhum backup completo feito ainda.'}</p>
         <div class="btnrow">
           <button class="btn btn-primary" data-act="export" data-what="all">Exportar tudo</button>
           <button class="btn" data-act="export" data-what="profile">Só perfil e modelos</button>
@@ -588,6 +717,10 @@ function renderProfile() {
         </div>
         <div class="btnrow">
           <button class="btn" data-act="import">Importar arquivo…</button>
+        </div>
+        <p class="muted" style="margin:0">Registro de execução: ${logCount} evento(s) (concluir, desmarcar, editar e excluir tarefas, com data, hora e perfil). Ele vai junto no backup e pode ser aberto na planilha.</p>
+        <div class="btnrow">
+          <button class="btn" data-act="export-log">Exportar registro (CSV)</button>
         </div>
       </div>
 
@@ -598,6 +731,16 @@ function renderProfile() {
           <button class="btn btn-danger" data-act="reset">Apagar todos os dados</button>
         </div>
       </div>
+
+      ${corrupt ? `
+      <div class="card stack">
+        <h2>Dados ilegíveis guardados</h2>
+        <p class="muted" style="margin:0">Em algum momento os dados salvos não puderam ser lidos e o app recomeçou. Há ${corrupt} cópia(s) do que havia neste aparelho.</p>
+        <div class="btnrow">
+          <button class="btn" data-act="download-corrupt">Baixar cópia</button>
+          <button class="btn btn-danger" data-act="discard-corrupt">Apagar cópia</button>
+        </div>
+      </div>` : ''}
     </div>
   </div>`;
 }
@@ -642,7 +785,10 @@ $('#taskForm').addEventListener('submit', (e) => {
   if (!data.title || !isValidISO(data.date)) { e.preventDefault(); return; }
   if (ui.editingTaskId) {
     const t = state.tasks.find((x) => x.id === ui.editingTaskId);
+    const before = { ...t };
     Object.assign(t, normalizeTask({ ...t, ...data }));
+    const changes = diffTask(before, t);
+    if (changes) logEvent('editar', t, { changes });
   } else {
     state.tasks.push(normalizeTask(data));
     if (f.saveAsTemplate.checked) state.templates.push(normalizeTemplate(data));
@@ -726,39 +872,69 @@ function ask(title, text, buttons) {
 
 /* ---------------- Importar / exportar ---------------- */
 
+/** Faz o navegador baixar um texto como arquivo. */
+function downloadFile(filename, content, type) {
+  const blob = new Blob([content], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/** Primeiro nome do perfil sem acentos, para nomes de arquivo ("farmatarefas" se não houver). */
+const fileNameOwner = () => (state.profile.name.trim().split(/\s+/)[0] || 'farmatarefas').normalize('NFD').replace(/[^\w-]/g, '').toLowerCase();
+
 /**
  * Baixa um JSON de backup. `what`: "all" (tudo), "profile" (perfil, modelos e tema) ou "tasks" (só tarefas).
- * O nome do arquivo leva o primeiro nome sem acentos e a data.
+ * O registro de execução vai junto com as tarefas ("all" e "tasks"). O nome do arquivo leva o primeiro nome
+ * sem acentos e a data. Só o backup completo ("all") conta para o lembrete de backup.
  */
 function exportData(what) {
   const payload = { format: EXPORT_FORMAT, version: EXPORT_VERSION, exportedAt: new Date().toISOString(), content: what };
   if (what !== 'tasks') { payload.profile = state.profile; payload.templates = state.templates; payload.settings = state.settings; }
-  if (what !== 'profile') payload.tasks = state.tasks;
-  const name = (state.profile.name.trim().split(/\s+/)[0] || 'farmatarefas').normalize('NFD').replace(/[^\w-]/g, '').toLowerCase();
+  if (what !== 'profile') { payload.tasks = state.tasks; payload.log = readLog(localStorage).events; }
   const suffix = { all: 'completo', profile: 'perfil', tasks: 'atividades' }[what];
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `farmatarefas-${name}-${suffix}-${todayISO()}.json`;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  downloadFile(`farmatarefas-${fileNameOwner()}-${suffix}-${todayISO()}.json`, JSON.stringify(payload, null, 2), 'application/json');
+  // No Perfil não redesenha, para não descartar o que a pessoa estiver digitando no formulário
+  if (what === 'all') { state.backup.lastAt = new Date().toISOString(); save(); if (ui.view !== 'profile') render(); }
   toast('Arquivo exportado');
+}
+
+/** Baixa o registro de execução em CSV (ponto e vírgula, para abrir na planilha). */
+function exportLog() {
+  const { events } = readLog(localStorage);
+  if (!events.length) { toast('O registro de execução ainda está vazio.'); return; }
+  downloadFile(`farmatarefas-${fileNameOwner()}-registro-${todayISO()}.csv`, logToCSV(events), 'text/csv;charset=utf-8');
+  toast('Registro exportado');
+}
+
+/** Baixa num arquivo de texto as cópias dos dados ilegíveis guardadas nas chaves `:corrupt`. */
+function downloadCorrupt() {
+  const keys = listCorruptKeys(localStorage);
+  if (!keys.length) { toast('Não há cópia guardada.'); return; }
+  const content = keys.length === 1 ? localStorage.getItem(keys[0]) : keys.map((k) => `----- ${k} -----\n${localStorage.getItem(k)}`).join('\n\n');
+  downloadFile(`farmatarefas-dados-ilegiveis-${todayISO()}.txt`, content, 'text/plain;charset=utf-8');
 }
 
 /**
  * Importa um backup. "Substituir" troca as partes que o arquivo traz; "Mesclar" preenche só os campos vazios
  * do perfil e junta modelos e tarefas pelo id (o importado vence). No primeiro acesso substitui sem perguntar.
+ * O registro de execução do arquivo é sempre somado ao do aparelho (nunca o substitui), e a importação
+ * em si vira um evento. Backup de versão maior que a do app é recusado.
  */
 async function importFile(file) {
   let data;
   try { data = JSON.parse(await file.text()); }
   catch { toast('Arquivo inválido: não é um JSON.'); return; }
   if (!data || data.format !== EXPORT_FORMAT) { toast('Este arquivo não é um backup do FarmaTarefas.'); return; }
+  if (Number(data.version) > EXPORT_VERSION) { toast('Este backup foi feito por uma versão mais nova do app. Atualize o app e tente de novo.'); return; }
 
   const hasProfile = !!data.profile || Array.isArray(data.templates);
-  const tasks = Array.isArray(data.tasks) ? data.tasks.map(normalizeTask) : [];
-  const templates = Array.isArray(data.templates) ? data.templates.map(normalizeTemplate) : [];
-  const parts = [hasProfile && 'perfil e modelos', tasks.length && `${tasks.length} tarefa(s)`].filter(Boolean).join(' + ');
+  const tasks = Array.isArray(data.tasks) ? data.tasks.filter(isRecord).map(normalizeTask) : [];
+  const templates = Array.isArray(data.templates) ? data.templates.filter(isRecord).map(normalizeTemplate) : [];
+  const logSize = Array.isArray(data.log) ? data.log.length : 0;
+  const parts = [hasProfile && 'perfil e modelos', tasks.length && `${tasks.length} tarefa(s)`, logSize && `${logSize} evento(s) do registro`].filter(Boolean).join(' + ');
 
   // No primeiro acesso não há nada para preservar: o backup substitui o estado inicial
   const mode = !state.onboarded ? 'replace' : await ask('Importar dados', `O arquivo contém: ${parts || 'nada para importar'}. Como deseja importar?`, [
@@ -784,6 +960,8 @@ async function importFile(file) {
     mergeById(state.tasks, tasks);
   }
   state.onboarded = true;
+  if (logSize) mergeLog(localStorage, data.log);
+  logEvent('importar', null, { note: `${mode === 'replace' ? 'Substituir' : 'Mesclar'}: ${parts || 'nada'}` });
   save(); applyTheme(); render();
   toast('Dados importados');
 }
@@ -861,20 +1039,39 @@ app.addEventListener('click', async (e) => {
       break;
     }
     case 'export': exportData(el.dataset.what); break;
+    case 'export-log': exportLog(); break;
     case 'import': $('#importFile').click(); break;
+    case 'snooze-backup': state.backup.snoozedAt = new Date().toISOString(); save(); render(); break;
+    case 'reload': location.reload(); break;
+    case 'download-raw': downloadFile(`farmatarefas-dados-brutos-${todayISO()}.txt`, ui.readonly?.raw ?? '', 'text/plain;charset=utf-8'); break;
+    case 'download-corrupt': downloadCorrupt(); break;
+    case 'discard-corrupt': {
+      const ok = await ask('Apagar a cópia dos dados ilegíveis?', 'Se você ainda não baixou a cópia, não haverá como recuperar o que estava salvo antes.', [
+        { label: 'Apagar cópia', value: 'yes', cls: 'btn-danger' },
+      ]);
+      if (ok !== 'yes') return;
+      listCorruptKeys(localStorage).forEach((k) => localStorage.removeItem(k));
+      ui.corruptKey = null;
+      render();
+      toast('Cópia apagada');
+      break;
+    }
     case 'clear-done': {
       const limit = addDays(todayISO(), -30);
-      const before = state.tasks.length;
-      state.tasks = state.tasks.filter((t) => !(t.done && t.date < limit));
+      const removed = state.tasks.filter((t) => t.done && t.date < limit);
+      logEvent('excluir', removed, { note: 'Limpeza de concluídas com mais de 30 dias' });
+      state.tasks = state.tasks.filter((t) => !removed.includes(t));
       save(); render();
-      toast(`${before - state.tasks.length} tarefa(s) apagada(s)`);
+      toast(`${removed.length} tarefa(s) apagada(s)`);
       break;
     }
     case 'reset': {
-      const ok = await ask('Apagar todos os dados?', 'Perfil, tarefas e modelos serão apagados deste aparelho. Exporte um backup antes se quiser guardar.', [
+      const ok = await ask('Apagar todos os dados?', 'Perfil, tarefas e modelos serão apagados deste aparelho. O registro de execução é mantido. Exporte um backup antes se quiser guardar.', [
         { label: 'Apagar tudo', value: 'yes', cls: 'btn-danger' },
       ]);
       if (ok !== 'yes') return;
+      // O registro é só de inclusão: apagar tudo não o apaga, e cada tarefa removida vira um evento
+      logEvent('excluir', state.tasks, { note: 'Apagar todos os dados' });
       state = freshState();
       save(); applyTheme(); ui.view = 'day'; ui.date = todayISO(); render();
       toast('Dados apagados');
@@ -896,6 +1093,7 @@ function finishOnboarding(f) {
   state.onboarded = true;
   ui.view = 'day'; ui.date = today;
   save(); render(); window.scrollTo(0, 0);
+  requestPersistence(navigator);
   toast(picked.size ? `Perfil criado · ${picked.size} tarefa(s) na rotina de hoje` : 'Perfil criado! Adicione suas tarefas no +');
 }
 
@@ -992,7 +1190,10 @@ document.addEventListener('visibilitychange', () => {
 // Sincroniza entre abas abertas
 window.addEventListener('storage', (e) => { if (e.key === STORAGE_KEY) { state = load(); applyTheme(); render(); } });
 
-// Inicialização: grava o estado já saneado (converte dados antigos), aplica o tema e desenha a tela.
+// Inicialização: grava o estado já migrado e saneado (save() não grava em modo só de leitura), aplica o tema
+// e desenha a tela. Quem já tem perfil pede ao navegador para não despejar os dados; no primeiro acesso o
+// pedido fica para o fim do cadastro (finishOnboarding).
 save();
 applyTheme();
 render();
+if (state.onboarded && !ui.readonly) requestPersistence(navigator);

@@ -134,6 +134,7 @@
   <input type="file" id="importFile" accept="application/json,.json" hidden>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="app.js"></script>
+  <!-- app.js é um módulo ES: importa js/storage.js e js/log.js direto no navegador, sem etapa de build. -->
+  <script type="module" src="app.js"></script>
 </body>
 </html>

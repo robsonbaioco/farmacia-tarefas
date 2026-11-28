@@ -1,0 +1,29 @@
+# Testes automáticos do FarmaTarefas em todo push e pull request.
+# O app não tem build nem dependências: basta o Node para conferir a sintaxe e rodar `node --test`
+# (testes em tests/). O workflow só lê o repositório; não publica nada (o site sai do GitHub Pages da main).
+name: Testes
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Conferir a sintaxe
+        run: |
+          node --check app.js
+          node --check js/storage.js
+          node --check js/log.js
+          node --check sw.js
+          node --check serve.js
+      - name: Rodar os testes
+        run: node --test

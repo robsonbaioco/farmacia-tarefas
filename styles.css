@@ -166,6 +166,8 @@ main { max-width: 1100px; margin: 0 auto; padding: 16px; }
 }
 .banner svg { color: var(--warn); }
 .banner p { margin: 0; flex: 1; min-width: 180px; }
+/* Lembrete de backup: mesmo formato do aviso, sem a cor de alerta, para não competir com as pendências. */
+.banner-quiet { background: var(--surface-2); border-color: var(--border); color: var(--muted); font-size: .9rem; }
 
 .tasklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .task {

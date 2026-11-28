@@ -1,7 +1,10 @@
 // Cache do app para funcionar offline. Aumente a versão ao alterar arquivos.
-const CACHE = 'farmatarefas-v5';
-/** Arquivos guardados na instalação, para o app abrir sem internet. Arquivo novo do app precisa entrar aqui. */
-const ASSETS = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'farmatarefas-v6';
+/**
+ * Arquivos guardados na instalação, para o app abrir sem internet. Arquivo novo do app precisa entrar aqui
+ * (tests/sw.test.mjs confere se os módulos de js/ e os arquivos citados no index.html estão na lista).
+ */
+const ASSETS = ['./', 'index.html', 'styles.css', 'app.js', 'js/storage.js', 'js/log.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 /** Instalação: baixa todos os ASSETS (ignorando o cache HTTP) e ativa a versão nova sem esperar abas fecharem. */
 self.addEventListener('install', (e) => {
