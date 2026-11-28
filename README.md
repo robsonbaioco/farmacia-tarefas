@@ -10,7 +10,9 @@ To-do list para trabalhadores de farmácia. Web responsivo + PWA (instalável, f
 node serve.js 8080
 ```
 
-Abra http://127.0.0.1:8080. (O service worker/instalação não funciona abrindo o `index.html` direto por `file://`.)
+Abra http://127.0.0.1:8080. (O app não abre direto pelo `index.html` em `file://`: o `app.js` é um módulo ES e precisa de `http://`.)
+
+Testes (sem dependências, só o Node 22.7+): `node --test`.
 Para instalar no celular, o app precisa estar em HTTPS (ex.: GitHub Pages, Netlify) — basta subir esta pasta.
 
 ## Funcionalidades
@@ -21,6 +23,9 @@ Para instalar no celular, o app precisa estar em HTTPS (ex.: GitHub Pages, Netli
 - **Modelos**: 16 opções pré-cadastradas (temperatura, SNGPC, caixa, validade...) para a pessoa escolher; nenhuma entra sozinha na lista. Crie, edite ou exclua; os marcados como "rotina diária" entram com "+ Rotina diária".
 - **Sem horário fixo**: tarefas e modelos usam o momento do turno (início / durante / fim), que vale para qualquer turno. A lista do dia ordena por momento e prioridade; dados antigos com hora são convertidos automaticamente.
 - **Perfil**: nome, função, unidade, turno (início/fim), tema; exportar (tudo / perfil+modelos / atividades) e importar JSON (mesclar ou substituir).
+
+- **Registro de execução**: toda conclusão, desmarcação, edição e exclusão de tarefa fica num registro só de inclusão (data, hora e perfil do aparelho), que vai junto no backup e sai em CSV pelo Perfil.
+- **Dados protegidos**: o formato salvo tem versão e migração; dados ilegíveis são guardados numa cópia em vez de sobrescritos; um lembrete discreto aparece quando o último backup é antigo.
 
 Dados ficam no `localStorage` do navegador. Ao alterar arquivos do app, aumente `CACHE` em `sw.js`.
 
