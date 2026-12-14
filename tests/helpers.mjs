@@ -1,6 +1,6 @@
 /*
  * Apoio dos testes (`node --test`): um localStorage de memória e um navegador de mentira, só com o
- * suficiente para carregar o app.js fora do navegador. Usado por tests/*.test.mjs; não vai para o app.
+ * suficiente para carregar o js/main.js fora do navegador. Usado por tests/*.test.mjs; não vai para o app.
  */
 
 /** localStorage de memória com a mesma interface do navegador. `failOn(fn)` faz setItem lançar erro (cota cheia). */
@@ -65,7 +65,7 @@ function fakeElement() {
 let loadCount = 0;
 
 /**
- * Carrega uma cópia nova do app.js com um navegador de mentira em volta e o localStorage dado.
+ * Carrega uma cópia nova do js/main.js com um navegador de mentira em volta e o localStorage dado.
  * Retorna { storage, el(seletor), click(ação, idDaTarefa), persistCalls } para o teste agir e conferir.
  */
 export async function loadApp(storage, { withPersist = true } = {}) {
@@ -89,7 +89,7 @@ export async function loadApp(storage, { withPersist = true } = {}) {
     ? { storage: { persisted: async () => false, persist: async () => { persistCalls.push(1); return true; } } }
     : {});
 
-  await import(`../app.js?copia=${++loadCount}`);
+  await import(`../js/main.js?copia=${++loadCount}`);
 
   /** Simula o clique num elemento com data-act (e, se houver, dentro de uma tarefa com data-id). */
   const click = (act, taskId, dataset = {}) => el('#app').dispatch('click', {

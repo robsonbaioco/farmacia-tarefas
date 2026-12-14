@@ -10,7 +10,7 @@ To-do list para trabalhadores de farmácia. Web responsivo + PWA (instalável, f
 node serve.js 8080
 ```
 
-Abra http://127.0.0.1:8080. (O app não abre direto pelo `index.html` em `file://`: o `app.js` é um módulo ES e precisa de `http://`.)
+Abra http://127.0.0.1:8080. (O app não abre direto pelo `index.html` em `file://`: o `js/main.js` é um módulo ES e precisa de `http://`.)
 
 Testes (sem dependências, só o Node 22.7+): `node --test`.
 Para instalar no celular, o app precisa estar em HTTPS (ex.: GitHub Pages, Netlify) — basta subir esta pasta.

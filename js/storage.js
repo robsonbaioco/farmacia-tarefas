@@ -3,7 +3,7 @@
  * (schemaVersion) com a cadeia de migrações, cópia dos dados ilegíveis, pedido de armazenamento persistente
  * e a regra do lembrete de backup.
  *
- * Não toca na tela nem no objeto global localStorage: quem chama (app.js) passa o armazenamento como
+ * Não toca na tela nem no objeto global localStorage: quem chama (js/main.js) passa o armazenamento como
  * parâmetro, e por isso tudo aqui roda nos testes (tests/storage.test.mjs) com `node --test`.
  * O registro de execução fica em outra chave e em outro módulo (js/log.js).
  */
@@ -19,7 +19,7 @@ export const BACKUP_REMINDER_DAYS = 7;
 
 /**
  * Cadeia de migrações do formato salvo. Cada passo leva os dados de `from` para `to` sem descartar campo
- * nenhum (o saneamento do app.js vem depois e completa o que faltar). Passos nunca são editados depois de
+ * nenhum (o saneamento do js/main.js vem depois e completa o que faltar). Passos nunca são editados depois de
  * publicados: formato novo é passo novo no fim da lista, com teste.
  *
  * Versão 1: formato original, sem o campo schemaVersion.

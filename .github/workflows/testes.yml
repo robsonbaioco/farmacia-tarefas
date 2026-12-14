@@ -21,6 +21,7 @@ jobs:
       - name: Conferir a sintaxe
         run: |
           node --check app.js
+          node --check js/main.js
           node --check js/storage.js
           node --check js/log.js
           node --check sw.js

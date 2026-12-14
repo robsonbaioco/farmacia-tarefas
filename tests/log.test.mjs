@@ -86,11 +86,25 @@ test('normalizeEvent: recusa o que não é evento e corta textos longos', () => 
   assert.equal(normalizeEvent({ id: 'a', type: 'concluir', at: 'ontem' }), null);
   assert.equal(normalizeEvent({ type: 'concluir', at: '2026-11-27T11:00:00.000Z' }), null);
   assert.equal(normalizeEvent({ id: 'a', type: 'apagar-log', at: '2026-11-27T11:00:00.000Z' }), null);
+  // Nomes herdados de Object.prototype e listas não são tipos de evento
+  for (const type of ['toString', '__proto__', ['concluir']]) {
+    assert.equal(normalizeEvent({ id: 'a', type, at: '2026-11-27T11:00:00.000Z' }), null);
+  }
   const e = normalizeEvent({ id: 'a', type: 'editar', at: '2026-11-27T11:00:00Z', title: 'x'.repeat(300), changes: { date: ['a', 'b'], invasor: ['1', '2'], title: 'errado' } });
   assert.equal(e.title.length, 120);
   assert.equal(e.at, '2026-11-27T11:00:00.000Z');
   assert.deepEqual(e.changes, { date: ['a', 'b'] });
   assert.deepEqual(e.who, { name: '', role: '', store: '' });
+});
+
+test('normalizeEvent funciona em navegador sem Object.hasOwn', () => {
+  const original = Object.hasOwn;
+  Object.hasOwn = undefined;
+  try {
+    assert.equal(normalizeEvent(ev('concluir', 'e1', '2026-11-27T11:00:00.000Z'))?.id, 'e1');
+  } finally {
+    Object.hasOwn = original;
+  }
 });
 
 test('backup e restauração: o registro exportado volta inteiro num aparelho vazio', () => {
@@ -119,6 +133,11 @@ test('mergeLog: soma só os eventos novos, nunca troca os do aparelho, e importa
   assert.equal(mergeLog(storage, incoming), 0);
   assert.equal(readLog(storage).events.length, 2);
   assert.equal(mergeLog(storage, 'não é lista'), 0);
+});
+
+test('mergeLog: evento com campo que não vira texto é ignorado sem derrubar os outros', () => {
+  const broken = { id: { toString: null }, type: 'concluir', at: '2026-11-27T11:00:00.000Z' };
+  assert.equal(mergeLog(new MemoryStorage(), [broken, ev('concluir', 'e1', '2026-11-27T11:00:00.000Z')]), 1);
 });
 
 test('logToCSV: cabeçalho, uma linha por evento em ordem de data, ponto e vírgula e BOM', () => {

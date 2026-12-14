@@ -6,7 +6,7 @@
  * linhas ao fim: nenhuma função daqui altera ou apaga o que já foi gravado, e corrigir um engano é gravar
  * um evento novo. Uma linha ilegível não derruba as outras (é pulada na leitura e continua guardada).
  *
- * Não toca na tela nem no localStorage global: app.js passa o armazenamento como parâmetro, e por isso
+ * Não toca na tela nem no localStorage global: js/main.js passa o armazenamento como parâmetro, e por isso
  * tudo aqui roda nos testes (tests/log.test.mjs) com `node --test`. O estado do app fica em js/storage.js.
  */
 
@@ -66,7 +66,7 @@ export function makeEvent(type, task, profile, { changes = null, note = '', now 
  * Retorna null se não for um evento aproveitável (sem id, sem data/hora válida ou de tipo desconhecido).
  */
 export function normalizeEvent(e) {
-  if (!e || typeof e !== 'object' || !e.id || !(e.type in EVENT_TYPES)) return null;
+  if (!e || typeof e !== 'object' || !e.id || typeof e.type !== 'string' || !Object.prototype.hasOwnProperty.call(EVENT_TYPES, e.type)) return null;
   const time = Date.parse(e.at);
   if (typeof e.at !== 'string' || Number.isNaN(time)) return null;
   const event = {
@@ -143,7 +143,8 @@ export function mergeLog(storage, incoming) {
   const have = new Set(readLog(storage).events.map((e) => e.id));
   const fresh = [];
   for (const item of Array.isArray(incoming) ? incoming : []) {
-    const event = normalizeEvent(item);
+    let event = null;
+    try { event = normalizeEvent(item); } catch { /* campo que não vira texto: evento inválido, como em readLog */ }
     if (!event || have.has(event.id)) continue;
     have.add(event.id);
     fresh.push(event);
